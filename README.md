@@ -1,2 +1,0 @@
-# SIPELOGIS
-Kelompok Sipelogis
