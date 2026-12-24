@@ -1,95 +1,145 @@
 <?php
 require __DIR__ . '/../config/app.php';
-require_role('admin');
+require_role('counselor');
 
-$users = (int) $pdo->query("SELECT COUNT(*) FROM users WHERE role = 'user'")->fetchColumn();
-$counselors = (int) $pdo->query("SELECT COUNT(*) FROM users WHERE role = 'counselor'")->fetchColumn();
-$screens = (int) $pdo->query('SELECT COUNT(*) FROM screening_results')->fetchColumn();
-$rooms = (int) $pdo->query("SELECT COUNT(*) FROM chat_rooms WHERE status = 'pending'")->fetchColumn();
-$allRooms = (int) $pdo->query('SELECT COUNT(*) FROM chat_rooms')->fetchColumn();
+$id = (int) current_user()['id'];
+$counts = ['pending' => 0, 'active' => 0, 'closed' => 0, 'rejected' => 0];
 
-$stats = $pdo->query(
-    'SELECT instrument_code, COUNT(*) AS total
-     FROM screening_results
-     GROUP BY instrument_code'
-)->fetchAll(PDO::FETCH_ASSOC);
+$stmt = $pdo->prepare(
+    'SELECT status, COUNT(*) AS total
+     FROM chat_rooms
+     WHERE counselor_id = ?
+     GROUP BY status'
+);
+$stmt->execute([$id]);
+foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+    if (array_key_exists($row['status'], $counts)) {
+        $counts[$row['status']] = (int) $row['total'];
+    }
+}
+$pending = $counts['pending'];
+$active = $counts['active'];
+$completed = $counts['closed'];
+$totalRooms = array_sum($counts);
+$pendingDeg = $totalRooms ? ($pending / $totalRooms) * 360 : 0;
+$activeDeg = $totalRooms ? ($active / $totalRooms) * 360 : 0;
+$completedDeg = $totalRooms ? ($completed / $totalRooms) * 360 : 0;
 
-$countMap = ['DASS-21' => 0, 'SDQ' => 0, 'Formulir lama' => 0];
-foreach ($stats as $stat) {
+$screeningStatsStmt = $pdo->prepare(
+    'SELECT sr.instrument_code, COUNT(DISTINCT sr.id) AS total
+     FROM screening_results sr
+     WHERE EXISTS (
+         SELECT 1
+         FROM chat_rooms r
+         WHERE r.user_id = sr.user_id
+           AND r.counselor_id = ?
+           AND r.privacy_consented_at IS NOT NULL
+     )
+     GROUP BY sr.instrument_code'
+);
+$screeningStatsStmt->execute([$id]);
+$screeningStats = $screeningStatsStmt->fetchAll(PDO::FETCH_ASSOC);
+$screeningCounts = ['DASS-21' => 0, 'SDQ' => 0, 'Formulir lama' => 0];
+foreach ($screeningStats as $stat) {
     $key = [
         'dass21' => 'DASS-21',
         'sdq' => 'SDQ',
     ][$stat['instrument_code']] ?? 'Formulir lama';
-    $countMap[$key] += (int) $stat['total'];
+    $screeningCounts[$key] += (int) $stat['total'];
 }
-$maxCategory = max(1, ...array_values($countMap));
-$categoryTotal = array_sum($countMap);
-$categoryColors = ['DASS-21' => '#d87878', 'SDQ' => '#6cae91', 'Formulir lama' => '#8b65cf'];
-$pieStops = [];
-$pieCursor = 0;
-foreach ($countMap as $category => $value) {
-    if ($value === 0 || $categoryTotal === 0) {
+$screeningTotal = array_sum($screeningCounts);
+$screeningColors = ['DASS-21' => '#d87878', 'SDQ' => '#6cae91', 'Formulir lama' => '#8b65cf'];
+$screeningStops = [];
+$screeningCursor = 0;
+foreach ($screeningCounts as $category => $value) {
+    if ($value === 0 || $screeningTotal === 0) {
         continue;
     }
-    $next = $pieCursor + ($value / $categoryTotal * 360);
-    $pieStops[] = $categoryColors[$category] . ' ' . $pieCursor . 'deg ' . $next . 'deg';
-    $pieCursor = $next;
+    $next = $screeningCursor + ($value / $screeningTotal * 360);
+    $screeningStops[] = $screeningColors[$category] . ' ' . $screeningCursor . 'deg ' . $next . 'deg';
+    $screeningCursor = $next;
 }
-$pieGradient = implode(', ', $pieStops);
+$screeningGradient = implode(', ', $screeningStops);
 
-$pageTitle = 'Dashboard Admin';
+$pageTitle = 'Dashboard Psikolog';
 require __DIR__ . '/../includes/header.php';
 ?>
 <div class="app-layout">
     <?php require __DIR__ . '/../includes/sidebar.php'; ?>
-    <main class="app-main admin-main admin-dashboard-main">
+    <main class="app-main counselor-main counselor-dashboard-main">
         <div class="page-head">
             <div>
-                <span class="eyebrow">ADMINISTRATOR</span>
-                <h1>Dashboard sistem</h1>
-                <p>Ringkasan penggunaan PsychCare. Hormati privasi hasil individu.</p>
+                <span class="eyebrow">RUANG DUKUNGAN</span>
+                <h1>Halo, <?= e(current_user()['name']) ?></h1>
+                <p>Kelola permintaan percakapan dan dukungan yang tersedia.</p>
             </div>
         </div>
 
         <div class="stats-grid">
-            <article class="stat-card"><span class="stat-icon">♙</span><p>Total responden</p><h2><?= $users ?></h2><small>Akun masyarakat</small></article>
-            <article class="stat-card"><span class="stat-icon lavender">♡</span><p>Total screening</p><h2><?= $screens ?></h2><small>Semua formulir</small></article>
-            <article class="stat-card"><span class="stat-icon mint">☏</span><p>Psikolog</p><h2><?= $counselors ?></h2><small>Akun terdaftar</small></article>
-            <article class="stat-card"><span class="stat-icon peach">◷</span><p>Permintaan curhat</p><h2><?= $rooms ?></h2><small>Menunggu respons</small></article>
+            <article class="stat-card counselor-stat-card"><span class="stat-icon">◷</span><p>Permintaan baru</p><h2><?= $pending ?></h2><small>Menunggu respons</small></article>
+            <article class="stat-card counselor-stat-card"><span class="stat-icon mint">☏</span><p>Chat aktif</p><h2><?= $active ?></h2><small>Percakapan diterima</small></article>
+            <article class="stat-card counselor-stat-card"><span class="stat-icon lavender">✓</span><p>Chat selesai</p><h2><?= $completed ?></h2><small>Percakapan ditutup</small></article>
         </div>
 
         <div class="content-grid">
-            <section class="panel admin-panel admin-dashboard-chart">
-                <h3>Diagram formulir screening</h3>
-                <p class="muted">Perbandingan pengisian berdasarkan instrumen</p>
-                <?php if ($categoryTotal): ?>
-                    <div style="display:flex;align-items:center;gap:24px;flex-wrap:wrap;padding:16px 0">
-                        <div role="img" aria-label="Diagram lingkaran kategori screening" style="width:170px;height:170px;max-width:45vw;border-radius:50%;background:conic-gradient(<?= e($pieGradient) ?>);display:grid;place-items:center;flex-shrink:0">
+            <section class="panel counselor-dashboard-panel">
+                <div class="panel-heading">
+                    <div><h3>Diagram status permintaan</h3><p>Ringkasan ruang curhat yang ditangani akunmu</p></div>
+                </div>
+                <?php if ($totalRooms === 0): ?>
+                    <div class="empty-state"><span>♡</span><p>Belum ada permintaan curhat.</p><small>Diagram akan terisi ketika ada permintaan masuk.</small></div>
+                <?php else: ?>
+                    <div class="counselor-chart-layout">
+                        <div class="counselor-status-chart" role="img" aria-label="Diagram donat status permintaan" style="background:conic-gradient(#e77eaf 0deg <?= $pendingDeg ?>deg,#bd91d8 <?= $pendingDeg ?>deg <?= ($pendingDeg + $activeDeg) ?>deg,#8bc9b1 <?= ($pendingDeg + $activeDeg) ?>deg <?= ($pendingDeg + $activeDeg + $completedDeg) ?>deg,#e5a060 <?= ($pendingDeg + $activeDeg + $completedDeg) ?>deg 360deg)">
                             <div style="width:105px;height:105px;border-radius:50%;background:#fff;display:grid;place-content:center;text-align:center">
-                                <b style="font-size:25px;color:#5b4552"><?= $categoryTotal ?></b><small style="color:#9b8290">screening</small>
+                                <b style="font-size:25px;color:#5b4552"><?= $totalRooms ?></b>
+                                <small style="color:#9b8290">Total chat</small>
                             </div>
                         </div>
-                        <div style="display:grid;gap:12px">
-                            <?php foreach ($countMap as $category => $value): ?>
-                                <div style="display:flex;align-items:center;gap:9px"><span style="width:12px;height:12px;border-radius:4px;background:<?= $categoryColors[$category] ?>"></span><span><?= e($category) ?></span><b><?= $value ?></b></div>
+                        <div class="counselor-chart-legend">
+                            <div><span class="counselor-legend-dot pending"></span><span>Menunggu</span><b><?= $pending ?></b></div>
+                            <div><span class="counselor-legend-dot active"></span><span>Aktif</span><b><?= $active ?></b></div>
+                            <div><span class="counselor-legend-dot completed"></span><span>Selesai</span><b><?= $completed ?></b></div>
+                            <div><span class="counselor-legend-dot rejected"></span><span>Ditolak</span><b><?= $counts['rejected'] ?></b></div>
+                        </div>
+                    </div>
+                <?php endif; ?>
+            </section>
+
+            <section class="panel counselor-dashboard-panel">
+                <div class="panel-heading">
+                    <div><h3>Diagram formulir screening</h3><p>Ringkasan agregat pengguna yang berbagi hasil dengan akunmu</p></div>
+                </div>
+                <?php if ($screeningTotal): ?>
+                    <div class="counselor-chart-layout">
+                        <div class="counselor-status-chart" role="img" aria-label="Diagram lingkaran kategori screening pengguna" style="background:conic-gradient(<?= e($screeningGradient) ?>)">
+                            <div style="width:105px;height:105px;border-radius:50%;background:#fff;display:grid;place-content:center;text-align:center">
+                                <b style="font-size:25px;color:#5b4552"><?= $screeningTotal ?></b><small style="color:#9b8290">screening</small>
+                            </div>
+                        </div>
+                        <div class="counselor-chart-legend">
+                            <?php foreach ($screeningCounts as $category => $value): ?>
+                                <div><span class="counselor-legend-dot" style="background:<?= e($screeningColors[$category]) ?>"></span><span><?= e($category) ?></span><b><?= $value ?></b></div>
                             <?php endforeach; ?>
                         </div>
                     </div>
                 <?php else: ?>
                     <div class="empty-state"><p>Belum ada data screening.</p></div>
                 <?php endif; ?>
-                <small class="muted">Diagram menampilkan data agregat, bukan hasil individu.</small>
+                <small class="muted">Ringkasan hanya mencakup responden yang menyetujui berbagi hasil kepada akun ini. Screening bukan diagnosis psikologis.</small>
             </section>
 
-            <section class="panel admin-panel admin-quick-links">
-                <h3>Akses cepat</h3>
-                <a class="list-row clickable" href="<?= base_url('admin/users.php') ?>"><div class="round-icon">♙</div><div class="grow"><b>Kelola pengguna & psikolog</b><small>Atur akun dan profil psikolog</small></div><span>→</span></a>
-                <a class="list-row clickable" href="<?= base_url('admin/chat_sessions.php') ?>"><div class="round-icon">☏</div><div class="grow"><b>Sesi curhat</b><small><?= $allRooms ?> sesi · status dan informasi layanan</small></div><span>→</span></a>
-                <a class="list-row clickable" href="<?= base_url('admin/settings.php') ?>"><div class="round-icon">⚙</div><div class="grow"><b>Pengaturan layanan</b><small>Nomor WhatsApp Admin PUSPAGA</small></div><span>→</span></a>
-                <a class="list-row clickable" href="<?= base_url('admin/screening_results.php') ?>"><div class="round-icon">♡</div><div class="grow"><b>Hasil screening pengguna</b><small>Lihat pengguna dan diagram per kategori</small></div><span>→</span></a>
-                <a class="list-row clickable" href="<?= base_url('admin/appointments.php') ?>"><div class="round-icon">◷</div><div class="grow"><b>Kehadiran psikolog</b><small>Konfirmasi jadwal konsultasi</small></div><span>→</span></a>
-                <a class="list-row clickable" href="<?= base_url('admin/articles.php') ?>"><div class="round-icon">✧</div><div class="grow"><b>Kelola edukasi</b><small>Tambah artikel</small></div><span>→</span></a>
+            <section class="panel counselor-dashboard-panel counselor-manage-panel">
+                <div class="panel-heading">
+                    <div><h3>Kelola permintaan</h3><p>Terima permintaan sebelum chat dimulai.</p></div>
+                    <a class="btn" href="<?= base_url('counselor/requests.php') ?>">Buka permintaan →</a>
+                </div>
             </section>
+        </div>
+
+        <div class="notice counselor-privacy-notice">
+            <b>Privasi dan batasan screening</b>
+            <p>Riwayat screening hanya tersedia untuk pengguna yang pernah ditugaskan kepada akun ini dan menyetujui berbagi hasil. Hasil screening merupakan informasi pendukung, bukan diagnosis psikologis.</p>
         </div>
     </main>
 </div>
